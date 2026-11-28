@@ -138,10 +138,10 @@ const DEMO_PERSONAS = [
   { id: 'DEMO-OY001', name: '山田 太郎', desc: '一人親方（登録番号あり・いろいろな現場に行く）' },
   { id: 'DEMO-OY002', name: '高橋 次郎', desc: '一人親方（免税・毎日同じ現場）' },
   { id: 'DEMO-NEW-' + Math.random().toString(36).slice(2, 7), name: '新しい一人親方', desc: 'まだ登録していない人（新規登録を試す）' },
-  { id: 'DEMO-ST001', name: '佐藤 健一', desc: '現場責任者（〇〇邸・△△マンション担当）' },
-  { id: 'DEMO-ST002', name: '鈴木 誠', desc: '現場責任者（□□小学校・××工場担当）' },
+  { id: 'DEMO-ST001', name: '佐藤 健一', desc: '職員（依頼・承認・日報）' },
+  { id: 'DEMO-ST002', name: '鈴木 誠', desc: '職員（依頼・承認・日報）' },
   { id: 'DEMO-ST003', name: '田中 美咲', desc: '事務員（全現場の承認・親方の有効化・請求書の一覧）' },
-  { id: 'DEMO-ST006', name: '河村 一也', desc: '従業員（日報の入力だけ）' },
+  { id: 'DEMO-ST006', name: '河村 一也', desc: '従業員（依頼・承認・日報）' },
 ];
 
 /* ===== 道具 ===== */
@@ -283,7 +283,7 @@ function prefetchAll() {
       prefetch('myreq', 'myRequests', {});
       prefetch('inv:' + addMonth(thisMonth(), -1), 'invoicePreview', { month: addMonth(thisMonth(), -1) });
     }
-    if (me.staff && me.staff.role !== '従業員') { prefetch('pending', 'pending', {}); prefetch('sreq:open', 'listRequests', { filter: 'open' }); }
+    if (me.staff) { prefetch('pending', 'pending', {}); prefetch('sreq:open', 'listRequests', { filter: 'open' }); }
     if (me.staff) prefetch('rlist:' + thisMonth(), 'listReports', { month: thisMonth() });
     if (me.staff && me.staff.role === '事務') prefetch('admin:' + addMonth(thisMonth(), -1), 'adminSummary', { month: addMonth(thisMonth(), -1) });
   }, 1500);
@@ -557,8 +557,9 @@ document.addEventListener('click', (e) => { if (e.target.closest && e.target.clo
 function tabsFor(me) {
   const t = [];
   if (me.oyakata && me.oyakata.status === '有効') t.push(['work', '✏️', '作業登録'], ['req', '📨', '依頼'], ['list', '📋', '実績'], ['invoice', '🧾', '請求書']);
-  if (me.staff && me.staff.role !== '従業員') t.push(['sreq', '📣', '依頼管理'], ['approve', '✅', '承認']);
-  if (me.staff) t.push(['report', '📝', '日報'], ['cal', '📅', '予定']);
+  // 2026-11-28 責任者をなくした：職員はみんな 日報・依頼管理・承認・予定。事務は依頼管理から
+  if (me.staff && me.staff.role === '事務') t.push(['sreq', '📣', '依頼管理'], ['approve', '✅', '承認'], ['report', '📝', '日報'], ['cal', '📅', '予定']);
+  else if (me.staff) t.push(['report', '📝', '日報'], ['sreq', '📣', '依頼管理'], ['approve', '✅', '承認'], ['cal', '📅', '予定']);
   if (me.staff && me.staff.role === '事務') t.push(['admin', '🗂️', '管理']);
   if (me.oyakata) t.push(['profile', '👤', '登録情報']);
   return t;
@@ -730,7 +731,7 @@ function drawWork() {
       (j.content ? '<p class="muted">' + esc(j.content) + '</p>' : '') +
       '<label>ひとこと（任意）</label><input id="note" maxlength="100" value="' + esc(f.note) + '">' +
       '<div style="height:16px"></div><button class="primary" id="save"' + (j.done ? ' disabled' : '') + '>' + (j.done ? '完了報告済みです' : '工事の完了を報告する') + '</button>' +
-      '<p class="muted">責任者が完了を確認して承認すると、完了日の月の請求書に入ります。</p></div>';
+      '<p class="muted">職員が完了を確認して承認すると、完了日の月の請求書に入ります。</p></div>';
   } else {
     const maxD = j.end < today() ? j.end : today();
     const share = canShare(j, f.date);
@@ -1042,6 +1043,57 @@ function drawSreq(d) {
     $('mYes').onclick = () => { closeModal(); run('cancelRequest', { id: b.dataset.cancel }, '取り消しました'); };
   });
 }
+/* ===== 現場を入力して探す（日報・依頼で使う。現場はサクミルから取り込むので数百件ある） ===== */
+// 全角/半角・ひらがな/カタカナ・「ヶ/ケ」「の/ノ」などの違いは同じとみなす
+const siteNorm = (v) => String(v || '').normalize('NFKC').toLowerCase()
+  .replace(/[\u3041-\u3096]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 0x60))
+  .replace(/株式会社|有限会社|\(株\)|\(有\)/g, '').replace(/[ヶケヵノ★☆・･\s　\-ー－_()（）［］\[\]【】「」.,、。]/g, '');
+const SITE_RANK = { '進行中': 0, '段取り済み': 1, '段取り中': 1, '受注': 2, '': 3, '新規': 4, '見積中': 5, '見積提出済み': 5 };
+function siteHay(x) { return x._h || (x._h = siteNorm([x.name, x.short, x.cust, x.addr, x.no, x.area].join(' '))); }
+function siteFind(list, q, max) {
+  const terms = String(q || '').trim().split(/[\s　]+/).map(siteNorm).filter(Boolean);
+  if (!terms.length) return { rows: [], more: 0 };
+  const hit = list.filter(x => terms.every(t => siteHay(x).indexOf(t) >= 0));
+  const head = (x) => siteNorm(x.name).indexOf(terms[0]) === 0 || siteNorm(x.short).indexOf(terms[0]) === 0 ? 0 : 1;
+  hit.sort((a, b) => head(a) - head(b) || (SITE_RANK[a.st || ''] ?? 3) - (SITE_RANK[b.st || ''] ?? 3) || String(b.no || '').localeCompare(String(a.no || '')));
+  return { rows: hit.slice(0, max), more: Math.max(0, hit.length - max) };
+}
+const siteSub = (x) => [x.cust, x.addr || x.area, x.no ? 'No.' + x.no : '', x.st && x.st !== '進行中' ? x.st : ''].filter(Boolean).join('・');
+/**
+ * 現場の選び方。pre＝部品の名前（id の頭）、list＝現場、sel＝選んでいる現場ID、top＝何も入れていないときに出す現場ID（前に選んだ・今日の依頼がある 等）
+ * 選んだら onPick(id)。何も選んでいないときは入力欄と候補、選んだら現場名と「変える」
+ */
+function sitePickerHtml(pre, list, sel, top) {
+  const cur = sel && list.find(x => x.id === sel);
+  if (cur) return '<div class="persona on" style="border:2px solid var(--accent);background:var(--accent-weak);display:flex;align-items:center;gap:8px">' +
+    '<span style="flex:1"><b>' + esc(cur.name) + '</b>' + (siteSub(cur) ? '<small>' + esc(siteSub(cur)) + '</small>' : '') + '</span>' +
+    '<button class="chip" id="' + pre + 'Chg" style="flex:none">変える</button></div>';
+  const tops = (top || []).map(id => list.find(x => x.id === id)).filter(Boolean).slice(0, 6);
+  return '<input id="' + pre + 'Q" type="search" autocomplete="off" placeholder="現場名・お客さん・番号で探す（2文字〜）">' +
+    '<div id="' + pre + 'L" style="margin-top:6px">' + sitePickRows(pre, tops, tops.length ? '前に選んだ現場・今日の現場' : '') + '</div>';
+}
+function sitePickRows(pre, rows, title, more) {
+  return (title ? '<p class="help" style="margin:4px 0">' + esc(title) + '</p>' : '') +
+    rows.map(x => '<button class="persona" data-' + pre + 'pick="' + esc(x.id) + '"><b>' + esc(x.name) + '</b>' + (siteSub(x) ? '<small>' + esc(siteSub(x)) + '</small>' : '') + '</button>').join('') +
+    (more ? '<p class="help" style="margin:4px 0">ほか ' + more + '件あります。もう少し入れて絞ってください。</p>' : '');
+}
+function bindSitePicker(pre, list, top, onPick) {
+  const bindRows = () => document.querySelectorAll('[data-' + pre + 'pick]').forEach(b => b.onclick = () => onPick(b.getAttribute('data-' + pre + 'pick')));
+  if ($(pre + 'Chg')) $(pre + 'Chg').onclick = () => onPick('', true);
+  if ($(pre + 'Q')) $(pre + 'Q').oninput = (e) => {
+    const q = e.target.value;
+    if (siteNorm(q).length < 2) {
+      const tops = (top || []).map(id => list.find(x => x.id === id)).filter(Boolean).slice(0, 6);
+      $(pre + 'L').innerHTML = siteNorm(q) ? '<p class="help" style="margin:4px 0">もう1文字入れてください</p>' : sitePickRows(pre, tops, tops.length ? '前に選んだ現場・今日の現場' : '');
+    } else {
+      const r = siteFind(list, q, 8);
+      $(pre + 'L').innerHTML = r.rows.length ? sitePickRows(pre, r.rows, '', r.more) : '<p class="help" style="margin:4px 0">見つかりません。ほかの言葉（お客さんの名前、番号など）で探してください。</p>';
+    }
+    bindRows();
+  };
+  bindRows();
+}
+
 /** 同じ日に別の現場で確定している人がいるときの確認 */
 function busyAsk(message, onYes) {
   modal('<h3 style="margin-top:0;color:var(--ink)">⚠ 同じ日に別の現場の予定があります</h3><p style="white-space:pre-line">' + esc(message) + '</p>' +
@@ -1057,7 +1109,7 @@ function drawSreqForm(form) {
   const v = (k) => esc(f[k] === undefined || f[k] === null ? '' : f[k]);
   let h = '<h2>新しい依頼</h2><div class="card">' +
     '<label>種類</label><div class="seg">' + ['応援', '請負'].map(k => '<button data-kind="' + k + '" class="' + (f.kind === k ? 'on' : '') + '">' + k + '</button>').join('') + '</div>' +
-    '<label for="qsite">現場</label><select id="qsite"><option value="">現場を選んでください</option>' + form.sites.map(s => '<option value="' + esc(s.id) + '"' + (f.siteId === s.id ? ' selected' : '') + '>' + esc(s.name) + (s.area ? '（' + esc(s.area) + '）' : '') + '</option>').join('') + '</select>' +
+    '<label for="qsQ">現場</label><div id="qsBox">' + sitePickerHtml('qs', form.sites, f.siteId, S.qsRecent || []) + '</div>' +
     '<p class="muted" style="margin:6px 0 0">親方には確定するまで「地域」だけが見えます。地域・住所は現場マスタで入力します。</p>' +
     '<div class="row"><div style="flex:1"><label for="qstart">' + (f.kind === '請負' ? '着工日' : '開始日') + '</label><input type="date" id="qstart" value="' + v('start') + '"></div>' +
     '<div style="flex:1"><label for="qend">' + (f.kind === '請負' ? '完了予定日' : '終了日（1日なら空欄）') + '</label><input type="date" id="qend" value="' + v('end') + '"></div></div>' +
@@ -1084,7 +1136,14 @@ function drawSreqForm(form) {
   const bindIn = (id, k) => { if ($(id)) $(id).oninput = (e) => { f[k] = e.target.value; }; };
   bindIn('qcontent', 'content'); bindIn('rateDay', 'rateDay'); bindIn('rateHalf', 'rateHalf'); bindIn('rateHour', 'rateHour');
   bindIn('qamount', 'amount'); bindIn('qpeople', 'people');
-  $('qsite').onchange = (e) => { f.siteId = e.target.value; };
+  const pickQ = (id, clear) => {
+    f.siteId = id;
+    if (id) S.qsRecent = [id].concat((S.qsRecent || []).filter(x => x !== id)).slice(0, 5);
+    $('qsBox').innerHTML = sitePickerHtml('qs', form.sites, f.siteId, S.qsRecent || []);
+    bindSitePicker('qs', form.sites, S.qsRecent || [], pickQ);
+    if (clear && $('qsQ')) $('qsQ').focus();
+  };
+  bindSitePicker('qs', form.sites, S.qsRecent || [], pickQ);
   ['qstart', 'qend', 'qdeadline'].forEach(id => { $(id).onchange = (e) => { f[{ qstart: 'start', qend: 'end', qdeadline: 'deadline' }[id]] = e.target.value; }; });
   document.querySelectorAll('[data-kind]').forEach(b => b.onclick = () => { f.kind = b.dataset.kind; drawSreqForm(form); });
   document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { f.mode = b.dataset.mode; drawSreqForm(form); });
@@ -1202,7 +1261,7 @@ function drawInvoice(d, nav) {
       (d.canSubmit ? '<div style="height:12px"></div><button class="primary" id="submit">' + (invs.length ? '追加の請求書を提出する' : 'この内容で請求書を提出する') + '</button>' +
         '<p class="muted">提出すると、' + esc(companyName()) + '指定の書式でPDFが作られ、事務に届きます。</p>' : '');
   } else if (!invs.length) {
-    h += '<div class="card"><p>この月の承認済みの実績はまだありません。</p>' + (d.unapproved ? '<p class="muted">未承認：' + d.unapproved + '件（現場責任者の承認待ち）</p>' : '') + '</div>';
+    h += '<div class="card"><p>この月の承認済みの実績はまだありません。</p>' + (d.unapproved ? '<p class="muted">未承認：' + d.unapproved + '件（職員の承認待ち）</p>' : '') + '</div>';
   } else {
     h += d.unapproved ? '<div class="alert warn">未承認の実績が' + d.unapproved + '件あります。承認されると、追加の請求書として提出できます。</div>'
       : '<p class="muted">追加で請求する実績はありません。</p>';
@@ -1356,7 +1415,7 @@ function drawApprove(d) {
   };
 }
 
-/* ===== 日報（従業員・責任者・事務） ===== */
+/* ===== 日報（職員みんな） ===== */
 // 入力項目は「日報項目」シートで決まる。ここは種類ごとの部品を並べるだけ
 const toMin = (v) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(v || '').trim()); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
 function autoHours(t, breakMin) {
@@ -1393,7 +1452,7 @@ function crewHtml(d, f) {
   let h = '<label>一人親方' + (list.length ? '（依頼で確定した人・自動）' : '') + '</label>';
   if (list.length) h += '<div class="chips">' +
     list.map(o => '<button class="chip ' + (off[o.id] ? '' : 'on') + '" data-crew="' + esc(o.id) + '" aria-pressed="' + (off[o.id] ? 'false' : 'true') + '">' + (off[o.id] ? '' : '✓ ') + esc(o.name) + '</button>').join('') +
-    '</div><p class="help">来なかった人だけ押して外してください。</p>';
+    '</div><p class="help">チェックした人は、この日この現場の作業が<b>承認</b>になります。来なかった人だけ押して外してください。</p>';
   if (extra.length) h += '<div class="chips">' + extra.map(o => '<button class="chip on" data-xdel="' + esc(o.id) + '" aria-label="' + esc(o.name) + 'を外す">＋ ' + esc(o.name) + '　✕</button>').join('') + '</div>' +
     '<p class="help">依頼なしで追加した人です。提出すると、この日の応援が「確定」になり、本人が作業を登録できます。</p>';
   if ((d.oyakata || []).length) h += '<button class="chip" id="xadd" style="margin-top:6px">＋ 依頼していない一人親方を追加</button>';
@@ -1426,6 +1485,15 @@ function bindCrew(f, d) {
     b.textContent = (on ? '✓ ' : '') + b.textContent.replace(/^✓ /, '');
   });
 }
+/** 日報で、何も入れていないときに出す現場：その日に一人親方の依頼がある現場 → 前に書いた現場 → 事務所 */
+function reportTops(d, f) {
+  const out = [];
+  const add = (id) => { if (id && out.indexOf(id) < 0) out.push(id); };
+  (d.crew || []).filter(c => c.start <= f.date && f.date <= c.end).forEach(c => add(c.siteId));
+  (d.recent || []).forEach(add);
+  if (d.office) add(d.office.id);
+  return out;
+}
 function newReportForm(keep) {
   return { date: keep ? keep.date : today(), siteId: keep ? keep.siteId : '', answers: {}, hoursEdited: false, filter: '' };
 }
@@ -1434,7 +1502,6 @@ function drawReport() {
   if (!S.rform) S.rform = newReportForm();
   const f = S.rform, a = f.answers;
   const places = (d.office ? [d.office] : []).concat(d.sites);
-  const filtered = d.sites.filter(s => !f.filter || (s.name + s.short).indexOf(f.filter) >= 0);
   const req = (it) => it.required ? '<span class="req">必須</span>' : '';
   const help = (it) => it.help ? '<p class="help">' + esc(it.help) + '</p>' : '';
   let h = S.reportHead();
@@ -1450,11 +1517,8 @@ function drawReport() {
     '<button data-rdate="' + yesterday() + '" class="' + (f.date === yesterday() ? 'on' : '') + '">昨日</button></div>' +
     '<div style="height:8px"></div><input type="date" id="rdate" value="' + esc(f.date) + '" max="' + today() + '">' +
     '<label>現場' + (d.office ? '・' + esc(d.office.name) : '') + '<span class="req">必須</span></label>' +
-    // 現場はプルダウンだけ（よく使う現場のボタンは 2026-11-28 に田中さんの指示でやめた）
-    (d.sites.length > 8 ? '<input id="rfilter" placeholder="現場名で絞り込み" value="' + esc(f.filter) + '"><div style="height:8px"></div>' : '') +
-    '<select id="rsite"><option value="">現場を選んでください</option>' +
-    (d.office ? '<option value="' + esc(d.office.id) + '"' + (f.siteId === d.office.id ? ' selected' : '') + '>' + esc(d.office.name) + '</option>' : '') +
-    filtered.map(s => '<option value="' + esc(s.id) + '"' + (f.siteId === s.id ? ' selected' : '') + '>' + esc(s.name) + '</option>').join('') + '</select>' +
+    // 現場は入力して探す（2026-11-28：サクミルの案件を取り込むので数百件になる。プルダウンでは探せない）
+    '<div id="rsBox">' + sitePickerHtml('rs', places, f.siteId, reportTops(d, f)) + '</div>' +
     '<div id="rcrew">' + crewHtml(d, f) + '</div>';
   d.items.forEach((it, i) => {
     const v = a[it.id];
@@ -1491,9 +1555,15 @@ function drawReport() {
   };
   document.querySelectorAll('[data-rdate]').forEach(b => b.onclick = () => { f.date = b.dataset.rdate; drawReport(); });
   $('rdate').onchange = (e) => { f.date = e.target.value; drawReport(); };
-  $('rsite').onchange = (e) => { f.siteId = e.target.value; $('rcrew').innerHTML = crewHtml(d, f); bindCrew(f, d); };
+  const pickR = (id, clear) => {
+    f.siteId = id;
+    $('rsBox').innerHTML = sitePickerHtml('rs', places, f.siteId, reportTops(d, f));
+    bindSitePicker('rs', places, reportTops(d, f), pickR);
+    $('rcrew').innerHTML = crewHtml(d, f); bindCrew(f, d);
+    if (clear && $('rsQ')) $('rsQ').focus();
+  };
+  bindSitePicker('rs', places, reportTops(d, f), pickR);
   bindCrew(f, d);
-  if ($('rfilter')) $('rfilter').oninput = (e) => { f.filter = e.target.value; const pos = e.target.selectionStart; drawReport(); $('rfilter').focus(); $('rfilter').setSelectionRange(pos, pos); };
   const item = (el) => d.items[Number(el.dataset.i)];
   // 選ぶ部品は画面を描き直さずに見た目だけ切り替える（スクロール位置がずれないように）
   document.querySelectorAll('[data-t]').forEach(el => el.oninput = () => {
@@ -1573,7 +1643,7 @@ function saveReport(p, siteName) {
       S.report = Object.assign({}, S.report, { last: { siteId: r.siteId, siteName: r.siteName, answers: r.answers },
         recent: [r.siteId].concat((S.report.recent || []).filter(x => x !== r.siteId)).slice(0, 5) });
       S.data.rform = S.report;
-      if (S.me && S.me.staff && S.me.staff.role === '従業員') cacheSet({ me: S.me, sites: S.sites });
+      if (S.me && S.me.staff) cacheSet({ me: S.me, sites: S.sites });
     }
     const lk = 'rlist:' + r.date.slice(0, 7), list = S.data[lk];
     if (list) {
@@ -1584,7 +1654,8 @@ function saveReport(p, siteName) {
     }
     const text = jpDate(r.date) + ' ' + r.siteName + (r.hours !== '' ? ' ' + r.start + '〜' + r.end + '（' + r.hours + '時間）' : '');
     if ($('saveState')) {
-      $('saveState').outerHTML = '<div class="alert ok" id="saveState" style="font-size:17px"><b>提出しました ✓</b><br>' + esc(text) + '</div>';
+      $('saveState').outerHTML = '<div class="alert ok" id="saveState" style="font-size:17px"><b>提出しました ✓</b><br>' + esc(text) +
+        (r.approved ? '<br><span style="font-size:14px">一人親方の作業 ' + r.approved + '件を承認しました</span>' : '') + '</div>';
       if ($('close')) { $('close').disabled = false; $('close').textContent = '閉じる'; $('close').onclick = () => liff.closeWindow(); }
     } else toast('日報を提出しました：' + text);
     if (S.mode === 'liff' && CONFIG.SEND_CHAT_MESSAGE && liff.isInClient()) {
