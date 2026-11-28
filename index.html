@@ -1489,24 +1489,11 @@ function bindCrew(f, d) {
     b.textContent = (on ? '✓ ' : '') + b.textContent.replace(/^✓ /, '');
   });
 }
-/**
- * 元請業者を、選んだ現場の顧客（サクミルから取り込んだもの）から自動で選ぶ。
- * 選択肢の名前が顧客名・現場名に入っていればそれ（例：オープンハウスディベロップメント → オープンハウス）。
- * 当てはまらなければ「その他」（選択肢にあれば）。顧客が分からない現場は何もしない
- */
-const CLIENT_ALIAS = { 'オープンハウス': ['oh', 'オープンハウス'], '飯田産業': ['ハートフルタウン', '飯田産業'], '東建': ['東建'], '大和ハウス': ['大和ハウス', 'droom'] };
-function clientFor(site, options) {
-  if (!site || !options || !options.length) return '';
-  const cust = siteNorm(site.cust || ''), name = siteNorm(site.name || '');
-  if (!cust && !name) return '';
-  const hit = options.filter(o => o !== 'その他').find(o => {
-    const keys = (CLIENT_ALIAS[o] || [o]).map(siteNorm).filter(k => k.length >= 2);
-    return keys.some(k => cust.indexOf(k) >= 0 || (cust.length >= 3 && k.indexOf(cust) >= 0) || (k !== 'oh' && name.indexOf(k) >= 0) || (k === 'oh' && name.indexOf('oh') === 0));
-  });
-  if (hit) return hit;
-  return cust && options.indexOf('その他') >= 0 ? 'その他' : '';
+/** 元請業者：選んだ現場の顧客（現場マスタ I列）をそのまま出す（2026-11-28 から選択肢は使わない） */
+function clientLine(places, f) {
+  const site = f.siteId && places.find(x => x.id === f.siteId);
+  return site && site.cust ? '<label>元請業者</label><div class="persona" style="cursor:default"><b>' + esc(site.cust) + '</b><small>現場のお客さん（自動）</small></div>' : '';
 }
-function clientItem(d) { return (d.items || []).find(it => it.type === '1つ選ぶ' && (it.id === 'client' || it.label === '元請業者')); }
 /** 日報で、何も入れていないときに出す現場：その日に一人親方の依頼がある現場 → 前に書いた現場 → 事務所 */
 function reportTops(d, f) {
   const out = [];
@@ -1541,10 +1528,11 @@ function drawReport() {
     '<label>現場' + (d.office ? '・' + esc(d.office.name) : '') + '<span class="req">必須</span></label>' +
     // 現場は入力して探す（2026-11-28：サクミルの案件を取り込むので数百件になる。プルダウンでは探せない）
     '<div id="rsBox">' + sitePickerHtml('rs', places, f.siteId, reportTops(d, f)) + '</div>' +
+    '<div id="rcl">' + clientLine(places, f) + '</div>' +
     '<div id="rcrew">' + crewHtml(d, f) + '</div>';
   d.items.forEach((it, i) => {
     const v = a[it.id];
-    h += '<label>' + esc(it.label) + req(it) + (f.clientAuto && f.clientAuto === v && it === clientItem(d) ? '<span class="muted" style="font-weight:400;font-size:13px">（現場のお客さんから自動）</span>' : '') + '</label>';
+    h += '<label>' + esc(it.label) + req(it) + '</label>';
     if (it.type === '文字') h += '<input data-i="' + i + '" data-t="text" maxlength="200" value="' + esc(v || '') + '"' + (it.help && /^例/.test(it.help) ? ' placeholder="' + esc(it.help) + '"' : '') + '>' + (it.help && !/^例/.test(it.help) ? help(it) : '');
     else if (it.type === '数値') h += '<input data-i="' + i + '" data-t="num" type="number" inputmode="decimal" value="' + esc(v === undefined ? '' : v) + '">' + help(it);
     else if (it.type === '1つ選ぶ') h += '<div class="chips">' + it.options.map(o => '<button class="chip ' + (v === o ? 'on' : '') + '" data-i="' + i + '" data-one="' + esc(o) + '">' + esc(o) + '</button>').join('') + '</div>' + help(it);
@@ -1580,13 +1568,10 @@ function drawReport() {
   const freshPlaces = () => { const x = S.data.rform || d; return (x.office ? [x.office] : []).concat(x.sites || []); };
   const pickR = (id, clear) => {
     f.siteId = id;
-    // 元請業者を現場の顧客から自動で入れる（違えば押して直せる）
-    const ci = clientItem(S.data.rform || d), site = freshPlaces().find(x => x.id === id);
-    const auto = ci && site ? clientFor(site, ci.options) : '';
-    if (auto) { f.answers[ci.id] = auto; f.clientAuto = auto; if (S.data.rform) S.report = S.data.rform; drawReport(); if (clear && $('rsQ')) $('rsQ').focus(); return; }
     // 裏で新しい日報の画面（現場の一覧・一人親方）が届いていたら、それで描き直す（入力した内容は S.rform に残っている）
     if (S.data.rform && S.data.rform !== S.report) { S.report = S.data.rform; drawReport(); if (clear && $('rsQ')) $('rsQ').focus(); return; }
     $('rsBox').innerHTML = sitePickerHtml('rs', places, f.siteId, reportTops(d, f));
+    $('rcl').innerHTML = clientLine(places, f);
     bindSitePicker('rs', freshPlaces, reportTops(d, f), pickR);
     $('rcrew').innerHTML = crewHtml(d, f); bindCrew(f, d);
     if (clear && $('rsQ')) $('rsQ').focus();
