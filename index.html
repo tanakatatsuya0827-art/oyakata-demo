@@ -1600,6 +1600,56 @@ function reportTops(d, f) {
   if (d.office) add(d.office.id);
   return out;
 }
+/* 日報の立替（交通費・飲食など）。領収書の裏に書いていた「現場・一緒にいた人・用途」の代わり。現場は日報の現場 */
+const RX_MEAL = ['飲食代', '応援飲み物'];
+function rexpHtml(d, f) {
+  const ex = f.sexps || [];
+  if (!d.expKinds) return '';
+  let h = '<label>立替（交通費・駐車場・飲食など）</label>';
+  ex.forEach((e, i) => {
+    h += '<div class="card" style="margin:6px 0;padding:10px 12px"><div class="between"><b>立替 ' + (i + 1) + '</b><button class="chip" data-rxdel="' + i + '">✕ 消す</button></div>' +
+      '<div class="chips" style="margin-top:6px">' + d.expKinds.map(k => '<button class="chip ' + (e.kind === k ? 'on' : '') + '" data-rxkind="' + i + ':' + esc(k) + '">' + esc(k) + '</button>').join('') + '</div>' +
+      '<div class="row" style="align-items:center;margin-top:6px"><input data-rxamt="' + i + '" type="number" inputmode="numeric" min="1" value="' + esc(e.amount || '') + '" placeholder="金額" style="flex:1"><span>円</span></div>' +
+      '<input data-rxshop="' + i + '" maxlength="60" value="' + esc(e.shop || '') + '" placeholder="お店・場所（任意。例：〇〇パーキング）" style="margin-top:6px">';
+    if (RX_MEAL.indexOf(e.kind) >= 0) {
+      const mem = e.members || [];
+      h += '<p class="help" style="margin:8px 0 4px">一緒にいた人（自分は自動で入ります）</p><div class="chips">' +
+        (d.staff || []).map(x => '<button class="chip ' + (mem.indexOf(x.id) >= 0 ? 'on' : '') + '" data-rxmem="' + i + ':' + esc(x.id) + '">' + esc(x.name) + '</button>').join('') + '</div>' +
+        '<input data-rxguest="' + i + '" maxlength="200" value="' + esc(e.guests || '') + '" placeholder="社外の人（協力業者など）の名前。「、」で区切る" style="margin-top:6px">';
+    }
+    h += '<input data-rxnote="' + i + '" maxlength="100" value="' + esc(e.note || '') + '" placeholder="メモ（任意。例：打合せ・講習）" style="margin-top:6px">' +
+      (e.photo ? '<div style="margin-top:6px;display:flex;align-items:center;gap:8px"><img src="' + e.photo + '" alt="領収書" style="width:64px;height:64px;object-fit:cover;border-radius:6px;border:1px solid var(--line,#ddd)"><button class="chip" data-rxphdel="' + i + '">写真を撮り直す</button></div>'
+        : '<label class="chip" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-top:6px">📷 領収書の写真<input data-rxph="' + i + '" type="file" accept="image/*" style="display:none"></label>') + '</div>';
+  });
+  h += '<button class="chip" id="rxadd" style="margin-top:4px">＋ 立替を入れる</button>';
+  if (ex.length) h += '<p class="help">現場は上で選んだ現場が入ります。領収書の裏に書かなくて大丈夫です。freee の申請は今まで通りしてください。</p>';
+  return h;
+}
+function bindRexp(d, f) {
+  const ex = f.sexps || (f.sexps = []);
+  if ($('rxadd')) $('rxadd').onclick = () => { ex.push({ kind: '', amount: '', photo: '', members: [] }); drawReport(); };
+  document.querySelectorAll('[data-rxdel]').forEach(b => b.onclick = () => { ex.splice(Number(b.dataset.rxdel), 1); drawReport(); });
+  document.querySelectorAll('[data-rxkind]').forEach(b => b.onclick = () => {
+    const i = Number(b.dataset.rxkind.split(':')[0]), k = b.dataset.rxkind.slice(b.dataset.rxkind.indexOf(':') + 1);
+    const before = RX_MEAL.indexOf(ex[i].kind) >= 0; ex[i].kind = k;
+    if (before !== (RX_MEAL.indexOf(k) >= 0)) return drawReport(); // 飲食のときだけ「一緒にいた人」を出す
+    document.querySelectorAll('[data-rxkind^="' + i + ':"]').forEach(y => y.classList.toggle('on', y === b));
+  });
+  document.querySelectorAll('[data-rxmem]').forEach(b => b.onclick = () => {
+    const i = Number(b.dataset.rxmem.split(':')[0]), id = b.dataset.rxmem.slice(b.dataset.rxmem.indexOf(':') + 1);
+    const m = ex[i].members || (ex[i].members = []);
+    const k = m.indexOf(id); if (k >= 0) m.splice(k, 1); else m.push(id);
+    b.classList.toggle('on', m.indexOf(id) >= 0);
+  });
+  const bindIn = (attr, key) => document.querySelectorAll('[data-' + attr + ']').forEach(el => el.oninput = () => { ex[Number(el.getAttribute('data-' + attr))][key] = el.value; });
+  bindIn('rxamt', 'amount'); bindIn('rxshop', 'shop'); bindIn('rxguest', 'guests'); bindIn('rxnote', 'note');
+  document.querySelectorAll('[data-rxphdel]').forEach(b => b.onclick = () => { ex[Number(b.dataset.rxphdel)].photo = ''; drawReport(); });
+  document.querySelectorAll('[data-rxph]').forEach(el => el.onchange = async () => {
+    const file = el.files && el.files[0]; if (!file) return;
+    busy(1);
+    try { ex[Number(el.dataset.rxph)].photo = await shrinkImage(file, 1600, 0.7); drawReport(); } catch (err) { toast(err.message || String(err)); } finally { busy(-1); }
+  });
+}
 function newReportForm(keep) {
   return { date: keep ? keep.date : today(), siteId: keep ? keep.siteId : '', answers: {}, hoursEdited: false, filter: '' };
 }
@@ -1647,9 +1697,11 @@ function drawReport() {
         '<span style="display:flex;align-items:center;gap:6px"><input type="number" inputmode="decimal" step="0.25" min="0" max="24" data-i="' + i + '" data-tm="hours" value="' + esc(t.hours === undefined ? '' : t.hours) + '" style="width:96px;text-align:right"><span style="white-space:nowrap">時間</span></span></div>';
     }
   });
+  h += rexpHtml(d, f);
   h += '<div style="height:16px"></div><button class="primary" id="rsave">日報を提出する</button></div>';
   $('app').innerHTML = h;
   bindReportHead();
+  bindRexp(d, f);
 
   if ($('rLast')) $('rLast').onclick = () => {
     f.answers = JSON.parse(JSON.stringify(d.last.answers || {})); // 時間も前回のまま入れる
@@ -1721,8 +1773,11 @@ function drawReport() {
     const miss = d.items.find(it => it.required && (a[it.id] === undefined || (it.type === '時間' && (!a[it.id].start || !a[it.id].end))));
     if (miss) return toast('「' + miss.label + '」を入力してください');
     const siteName = (places.find(s => s.id === f.siteId) || {}).name || '';
+    const rx = (f.sexps || []).filter(e => e.kind || e.amount || e.photo);
+    if (rx.find(e => !e.kind || !(Number(e.amount) > 0))) return toast('立替の種類と金額を入れてください（いらなければ ✕ で消す）');
     saveReport({ date: f.date, siteId: f.siteId, answers: JSON.parse(JSON.stringify(a)), oyakata: crewOn(d, f.siteId, f.date).filter(o => !(f.crewOff || {})[o.id]).map(o => o.id),
-      extra: (d.office && f.siteId === d.office.id) ? [] : (f.extra || []).filter(id => !crewOn(d, f.siteId, f.date).some(c => c.id === id)) }, siteName);
+      extra: (d.office && f.siteId === d.office.id) ? [] : (f.extra || []).filter(id => !crewOn(d, f.siteId, f.date).some(c => c.id === id)),
+      expenses: rx.map(e => ({ kind: e.kind, amount: Number(e.amount), shop: e.shop || '', note: e.note || '', members: e.members || [], guests: e.guests || '', photo: e.photo || '' })) }, siteName);
   };
 }
 function saveReport(p, siteName) {
@@ -1766,7 +1821,8 @@ function saveReport(p, siteName) {
     const text = jpDate(r.date) + ' ' + r.siteName + (r.hours !== '' ? ' ' + r.start + '〜' + r.end + '（' + r.hours + '時間）' : '');
     if ($('saveState')) {
       $('saveState').outerHTML = '<div class="alert ok" id="saveState" style="font-size:17px"><b>提出しました ✓</b><br>' + esc(text) +
-        (r.approved ? '<br><span style="font-size:14px">一人親方の作業 ' + r.approved + '件を承認しました</span>' : '') + '</div>';
+        (r.approved ? '<br><span style="font-size:14px">一人親方の作業 ' + r.approved + '件を承認しました</span>' : '') +
+        ((r.expenses || []).length ? '<br><span style="font-size:14px">立替 ' + r.expenses.map(e => e.kind + ' ' + yen(e.amount)).join('・') + '（freee の申請は今まで通り。領収書の裏書きはいりません）</span>' : '') + '</div>';
       if ($('close')) { $('close').disabled = false; $('close').textContent = '閉じる'; $('close').onclick = () => liff.closeWindow(); }
     } else toast('日報を提出しました：' + text);
     if (S.mode === 'liff' && CONFIG.SEND_CHAT_MESSAGE && liff.isInClient()) {
