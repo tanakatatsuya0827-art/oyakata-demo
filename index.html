@@ -1519,11 +1519,11 @@ function drawApprove(d) {
 /* ===== 日報（職員みんな） ===== */
 // 入力項目は「日報項目」シートで決まる。ここは種類ごとの部品を並べるだけ
 const toMin = (v) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(v || '').trim()); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
-function autoHours(t, breakMin) {
+function autoHours(t) {
   const s = toMin(t.start), e = toMin(t.end);
   if (s === null || e === null) return '';
   let span = e - s; if (span <= 0) span += 24 * 60;
-  return Math.round(Math.max(0, span - (span >= 360 ? breakMin : 0)) / 15) * 0.25;
+  return Math.round(span / 15) * 0.25; // 休憩は引かない
 }
 function pageReport() {
   const head = () => '<h2>日報</h2><div class="seg" style="margin-bottom:12px">' +
@@ -1693,7 +1693,7 @@ function drawReport() {
       const t = v || {};
       h += '<div class="row" style="align-items:center"><input type="time" data-i="' + i + '" data-tm="start" value="' + esc(t.start || '') + '" style="flex:1" aria-label="開始">' +
         '<span>〜</span><input type="time" data-i="' + i + '" data-tm="end" value="' + esc(t.end || '') + '" style="flex:1" aria-label="終了"></div>' +
-        '<div class="between" style="margin-top:8px"><span class="muted" style="font-size:13px">時間数' + (d.breakMin ? '（6時間以上は休憩' + d.breakMin + '分を引く）' : '') + '</span>' +
+        '<div class="between" style="margin-top:8px"><span class="muted" style="font-size:13px">時間数</span>' +
         '<span style="display:flex;align-items:center;gap:6px"><input type="number" inputmode="decimal" step="0.25" min="0" max="24" data-i="' + i + '" data-tm="hours" value="' + esc(t.hours === undefined ? '' : t.hours) + '" style="width:96px;text-align:right"><span style="white-space:nowrap">時間</span></span></div>';
     }
   });
@@ -1762,7 +1762,7 @@ function drawReport() {
     else {
       t[el.dataset.tm] = el.value;
       if (!f.hoursEdited) {
-        t.hours = autoHours(t, d.breakMin);
+        t.hours = autoHours(t);
         const hb = document.querySelector('[data-tm="hours"][data-i="' + el.dataset.i + '"]'); if (hb) hb.value = t.hours;
       }
     }
